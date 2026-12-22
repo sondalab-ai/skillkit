@@ -2,10 +2,14 @@
 id: 2026-06-14-1006-spec-versioning-uses-explicit-superpowers
 date: 2026-06-14T10:06+02:00
 project: -Users-marcello.barile-src-mine-ai-tools-skillkit
-status: active
+status: superseded
 git_sha: 954453f
 tags: [spec-versioning]
 ---
+> **Superseded.** 2026-12-22 — `2026-12-22-1447-spec-versioning-demotes-superpowers-to-legacy-compat`
+> demotes `docs/superpowers/` to a legacy compatibility path and reinstates auto-detection
+> alongside the `--superpowers` flag.
+
 > **Provenance.** Recorded in the `claude-skills` repo before the 2026-08-25 split;
 > the `git_sha` above refers to that repo's history, not to `skillkit`'s.
 
