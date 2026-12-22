@@ -26,17 +26,21 @@ Specs and plans that live outside the repo drift from the code. Putting them und
 | `/spec-new <topic>` | Scaffold a dated spec file from the spec template |
 | `/plan-new <feature>` | Scaffold a dated plan file from the plan template |
 
-Both commands read optional `SPEC_DIR` / `PLAN_DIR` env overrides; default is the neutral layout above.
+Default target is the neutral layout above. Both commands also auto-detect the legacy
+`docs/superpowers/` layout in repos that already use it (see below).
 
 ---
 
-## Superpowers layout (opt-in)
+## Legacy superpowers layout (compatibility)
 
-If you use the superpowers plugin, set path prefix to `docs/superpowers/`:
+Repos that predate this convention may keep specs and plans under a `docs/superpowers/` prefix
+(from the former superpowers plugin):
 - Specs → `docs/superpowers/specs/`
 - Plans → `docs/superpowers/plans/`
 
-The commands respect a `SPEC_DIR` / `PLAN_DIR` override — no code change needed.
+This layout is supported for backward compatibility only — new work should use the standard
+`docs/specs/` and `docs/plans/` paths above. The commands auto-detect it in repos that already
+use it, and `--superpowers` selects it explicitly — no code change needed.
 
 ---
 
