@@ -2,15 +2,15 @@
 import { homedir } from "node:os";
 import { join, basename } from "node:path";
 import { GLYPHS, TermError, needsPrompt, paint } from "@sondalab/ui-kit/term.js";
-import { SKILLS_DIR, discoverSkills, removeSkill } from "../lib/skills.mjs";
+import { AGENTS_SKILLS_DIR, CLAUDE_SKILLS_DIR, SKILLS_DIR, discoverSkills, removeLinkTo, removeSkill } from "../lib/skills.mjs";
 import { loadTeardown } from "../lib/setup.mjs";
 import { runCli, pickSkills, shellLine, tildify } from "../lib/cli.mjs";
 import { chooseMany, confirm } from "../lib/prompt.mjs";
 
 const COMMAND = "skillkit-uninstall";
-const DESCRIPTION = "Remove installed skills and the commands and hooks they added.";
+const DESCRIPTION = "Remove installed skills, their Claude symlinks, and the commands and hooks they added.";
 const CLAUDE_DIR = join(homedir(), ".claude");
-const TARGET_DIR = join(CLAUDE_DIR, "skills");
+const TARGET_DIR = AGENTS_SKILLS_DIR;
 
 /** An installed skill's identity: its folder name, never its frontmatter name. */
 const idOf = (skill) => basename(skill.dir);
@@ -39,6 +39,8 @@ function refuseAmbiguous(picked, installed) {
  * their teardown (loaded from the catalog copy) and only those are in --all
  * or `all`. Other folders are removed as plain folders, only when picked by
  * name or number. A skill whose teardown fails is kept, so a rerun can retry.
+ * The Claude symlink this tool created for a skill goes with it; a link that
+ * points elsewhere is left alone.
  */
 async function uninstall(flags, ui, argv) {
   if (flags.version) return ui.lockup();
@@ -72,7 +74,7 @@ async function uninstall(flags, ui, argv) {
   const ask = needsPrompt("--yes", {
     given: flags.yes, what: `Could not confirm removing ${names}`, command: shellLine([COMMAND, ...argv]),
   });
-  if (ask && !(await confirm(`Remove ${names} and the commands and hooks they added?`, { mode: ui.errMode }))) {
+  if (ask && !(await confirm(`Remove ${names}, their Claude symlinks, and the commands and hooks they added?`, { mode: ui.errMode }))) {
     ui.step("skipped", "Removed nothing", "declined");
     return 0;
   }
@@ -97,6 +99,8 @@ async function uninstall(flags, ui, argv) {
       }
       removeSkill(skill.dir, TARGET_DIR);
       ui.step("done", `Removed ${id}`, tildify(skill.dir));
+      const link = join(CLAUDE_SKILLS_DIR, id);
+      if (removeLinkTo(link, skill.dir)) ui.step("done", `Unlinked ${id}`, tildify(link));
       counts.ok++;
     }
   } catch (err) {

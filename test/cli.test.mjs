@@ -1,10 +1,10 @@
 // test/cli.test.mjs
 // Runs the real binaries with stdin piped (never a TTY) and HOME in a temp dir,
-// so nothing touches the real ~/.claude.
+// so nothing touches the real ~/.agents or ~/.claude.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync, readdirSync, symlinkSync, cpSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync, readdirSync, lstatSync, readlinkSync, symlinkSync, cpSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -37,11 +37,12 @@ test("non-TTY --all without a setup flag names --setup and --no-setup and writes
   assert.match(r.stderr, /^  ✗ Could not confirm setup for debug-decisions, memory-org, spec-versioning, sync-skills\n/);
   assert.match(r.stderr, /pass --no-setup to skip it, or --setup to add\s+what it adds\n    Try: skillkit --all --yes --no-setup\n$/);
   assert.ok(!existsSync(join(r.home, ".claude", "skills")));
+  assert.ok(!existsSync(join(r.home, ".agents", "skills")));
 });
 
 test("non-TTY install over an existing skill without --yes writes nothing; --yes replaces it", () => {
   const home = run(INSTALL, ["mind-gym"]).home;
-  const dest = join(home, ".claude", "skills", "mind-gym");
+  const dest = join(home, ".agents", "skills", "mind-gym");
   writeFileSync(join(dest, "leftover.txt"), "old");
   const refused = run(INSTALL, ["mind-gym"], { home });
   assert.equal(refused.status, 1);
@@ -57,19 +58,19 @@ test("install refuses a symlinked skill folder and leaves the link target untouc
   const home = mkdtempSync(join(tmpdir(), "skillkit-home-"));
   const target = mkdtempSync(join(tmpdir(), "skillkit-target-"));
   writeFileSync(join(target, "mine.txt"), "keep");
-  mkdirSync(join(home, ".claude", "skills"), { recursive: true });
-  symlinkSync(target, join(home, ".claude", "skills", "mind-gym"));
+  mkdirSync(join(home, ".agents", "skills"), { recursive: true });
+  symlinkSync(target, join(home, ".agents", "skills", "mind-gym"));
   const r = run(INSTALL, ["mind-gym", "--yes"], { home });
   assert.equal(r.status, 1);
-  assert.match(r.stderr, /^  ✗ Could not install mind-gym\n    ~\/\.claude\/skills\/mind-gym is a symbolic link to/);
-  assert.match(r.stderr, /Try: rm [^\n]*\.claude\/skills\/mind-gym\n$/);
+  assert.match(r.stderr, /^  ✗ Could not install mind-gym\n    ~\/\.agents\/skills\/mind-gym is a symbolic link to/);
+  assert.match(r.stderr, /Try: rm [^\n]*\.agents\/skills\/mind-gym\n$/);
   assert.deepEqual(readdirSync(target), ["mine.txt"]);
   assert.equal(readFileSync(join(target, "mine.txt"), "utf8"), "keep");
 });
 
 test("a leftover setup.mjs the catalog never shipped does not run, and is removed", () => {
   const home = run(INSTALL, ["mind-gym"]).home;
-  const dest = join(home, ".claude", "skills", "mind-gym");
+  const dest = join(home, ".agents", "skills", "mind-gym");
   const marker = join(home, "ran");
   writeFileSync(join(dest, "setup.mjs"), `import { writeFileSync } from "node:fs"; export default async () => writeFileSync(${JSON.stringify(marker)}, "x");\n`);
   const r = run(INSTALL, ["mind-gym", "--yes", "--setup"], { home });
@@ -86,7 +87,9 @@ test("--no-setup counts the skipped setup as warn and leaves settings.json and c
   const r = run(INSTALL, ["memory-org", "debug-decisions", "--no-setup"], { home });
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /↷ Not wired debug-decisions\s+skipped \(--no-setup\)\n/);
-  assert.match(r.stdout, /Summary  2 ok · 0 fixed · 2 warn · 0 failed\n/);
+  // The Claude symlinks are skipped too: stdin is not a terminal and --yes was not passed.
+  assert.match(r.stdout, /↷ No Claude symlinks\s+skipped \(stdin is not a terminal\); pass --yes to create them\n/);
+  assert.match(r.stdout, /Summary  2 ok · 0 fixed · 3 warn · 0 failed\n/);
   assert.equal(readFileSync(join(home, ".claude", "settings.json"), "utf8"), "{\"model\":\"x\"}\n");
   assert.equal(readFileSync(join(home, ".claude", "commands", "memory-setup.md"), "utf8"), "mine");
 });
@@ -115,13 +118,99 @@ test("non-TTY uninstall without --yes names --yes and removes nothing", () => {
   const r = run(UNINSTALL, ["mind-gym"], { home });
   assert.equal(r.status, 1);
   assert.match(r.stderr, /Try: skillkit-uninstall mind-gym --yes\n$/);
-  assert.ok(existsSync(join(home, ".claude", "skills", "mind-gym", "SKILL.md")));
+  assert.ok(existsSync(join(home, ".agents", "skills", "mind-gym", "SKILL.md")));
 });
 
 test("--yes installs with step lines, Summary and Next", () => {
   const r = run(INSTALL, ["mind-gym", "--yes"]);
   assert.equal(r.status, 0, r.stderr);
-  assert.equal(r.stdout, "  ✓ Installed mind-gym          ~/.claude/skills/mind-gym\n\nSummary  1 ok · 0 fixed · 0 warn · 0 failed\n    Next: claude\n");
+  assert.equal(r.stdout, "  ✓ Installed mind-gym          ~/.agents/skills/mind-gym\n  ↷ Claude not found            no skills linked into ~/.claude/skills\n\nSummary  1 ok · 0 fixed · 0 warn · 0 failed\n    Next: claude\n");
+});
+
+test("with Claude installed, --yes links each skill into ~/.claude/skills", () => {
+  const home = mkdtempSync(join(tmpdir(), "skillkit-home-"));
+  mkdirSync(join(home, ".claude"), { recursive: true });
+  const r = run(INSTALL, ["mind-gym", "spec-versioning", "--yes", "--no-setup"], { home });
+  assert.equal(r.status, 0, r.stderr);
+  const dest = (name) => join(home, ".agents", "skills", name);
+  const link = (name) => join(home, ".claude", "skills", name);
+  assert.equal(readlinkSync(link("mind-gym")), dest("mind-gym"));
+  assert.equal(readlinkSync(link("spec-versioning")), dest("spec-versioning"));
+  assert.ok(existsSync(join(link("mind-gym"), "SKILL.md")));
+  assert.match(r.stdout, /✓ Linked mind-gym\s+~\/\.claude\/skills\/mind-gym\n/);
+  assert.match(r.stdout, /✓ Linked spec-versioning\s+~\/\.claude\/skills\/spec-versioning\n/);
+});
+
+test("a link already pointing at the skill is left alone; a second install does not relink or warn", () => {
+  const home = mkdtempSync(join(tmpdir(), "skillkit-home-"));
+  mkdirSync(join(home, ".claude"), { recursive: true });
+  const first = run(INSTALL, ["mind-gym", "--yes"], { home });
+  assert.equal(first.status, 0, first.stderr);
+  const link = join(home, ".claude", "skills", "mind-gym");
+  const second = run(INSTALL, ["mind-gym", "--yes"], { home });
+  assert.equal(second.status, 0, second.stderr);
+  assert.equal(readlinkSync(link), join(home, ".agents", "skills", "mind-gym"));
+  assert.doesNotMatch(second.stdout, /Linked mind-gym/);
+  assert.doesNotMatch(second.stdout, /link path occupied/);
+});
+
+test("a foreign link at the link path is warned about and left untouched", () => {
+  const home = mkdtempSync(join(tmpdir(), "skillkit-home-"));
+  mkdirSync(join(home, ".claude", "skills"), { recursive: true });
+  const elsewhere = mkdtempSync(join(tmpdir(), "skillkit-elsewhere-"));
+  symlinkSync(elsewhere, join(home, ".claude", "skills", "mind-gym"));
+  const r = run(INSTALL, ["mind-gym", "--yes"], { home });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /! mind-gym\s+~\/\.claude\/skills\/mind-gym is a link to somewhere else; left untouched\n/);
+  assert.equal(readlinkSync(join(home, ".claude", "skills", "mind-gym")), elsewhere);
+  assert.match(r.stdout, /Summary  1 ok · 0 fixed · 1 warn · 0 failed\n/);
+});
+
+test("a real folder at the link path is replaced by the link with --yes; without it nothing changes", () => {
+  const home = mkdtempSync(join(tmpdir(), "skillkit-home-"));
+  const folder = join(home, ".claude", "skills", "mind-gym");
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, "SKILL.md"), "---\nname: mind-gym\n---\nmine");
+  writeFileSync(join(folder, "leftover.txt"), "old");
+  const declined = run(INSTALL, ["mind-gym"], { home });
+  assert.equal(declined.status, 0, declined.stderr);
+  assert.match(declined.stdout, /↷ No Claude symlinks\s+skipped \(stdin is not a terminal\); pass --yes to create them\n/);
+  assert.ok(lstatSync(folder).isDirectory());
+  assert.equal(readFileSync(join(folder, "SKILL.md"), "utf8"), "---\nname: mind-gym\n---\nmine");
+  assert.equal(readFileSync(join(folder, "leftover.txt"), "utf8"), "old");
+
+  const replaced = run(INSTALL, ["mind-gym", "--yes"], { home });
+  assert.equal(replaced.status, 0, replaced.stderr);
+  assert.ok(lstatSync(folder).isSymbolicLink());
+  assert.equal(readlinkSync(folder), join(home, ".agents", "skills", "mind-gym"));
+  assert.ok(!existsSync(join(folder, "leftover.txt")));
+  assert.ok(existsSync(join(folder, "SKILL.md")));
+});
+
+test("uninstall removes the link it created and keeps one that points elsewhere", () => {
+  // Own link: created by the install, removed together with the skill.
+  const home = mkdtempSync(join(tmpdir(), "skillkit-home-"));
+  mkdirSync(join(home, ".claude"), { recursive: true });
+  assert.equal(run(INSTALL, ["mind-gym", "--yes"], { home }).status, 0);
+  const removed = run(UNINSTALL, ["mind-gym", "--yes"], { home });
+  assert.equal(removed.status, 0, removed.stderr);
+  assert.match(removed.stdout, /✓ Removed mind-gym\s+~\/\.agents\/skills\/mind-gym\n/);
+  assert.match(removed.stdout, /✓ Unlinked mind-gym\s+~\/\.claude\/skills\/mind-gym\n/);
+  assert.ok(!existsSync(join(home, ".claude", "skills", "mind-gym")));
+  assert.ok(!existsSync(join(home, ".agents", "skills", "mind-gym")));
+
+  // Foreign link: the install warned and left it; the uninstall must leave it too.
+  const other = mkdtempSync(join(tmpdir(), "skillkit-home-"));
+  mkdirSync(join(other, ".claude", "skills"), { recursive: true });
+  const elsewhere = mkdtempSync(join(tmpdir(), "skillkit-elsewhere-"));
+  symlinkSync(elsewhere, join(other, ".claude", "skills", "mind-gym"));
+  const inst = run(INSTALL, ["mind-gym", "--yes"], { home: other });
+  assert.equal(inst.status, 0, inst.stderr);
+  assert.match(inst.stdout, /! mind-gym\s+~\/\.claude\/skills\/mind-gym is a link to somewhere else; left untouched/);
+  const un = run(UNINSTALL, ["mind-gym", "--yes"], { home: other });
+  assert.equal(un.status, 0, un.stderr);
+  assert.doesNotMatch(un.stdout, /Unlinked/);
+  assert.equal(readlinkSync(join(other, ".claude", "skills", "mind-gym")), elsewhere);
 });
 
 test("an unexpected failure is the three-line block with --debug in the fix, and no stack", () => {
@@ -143,7 +232,7 @@ test("--debug adds the stack after the block", () => {
 });
 
 test("ASCII mode: --ascii, SONDALAB_ASCII=1 and a non-UTF-8 locale use ASCII glyphs", () => {
-  const expected = "  + Installed mind-gym          ~/.claude/skills/mind-gym\n\nSummary  1 ok | 0 fixed | 0 warn | 0 failed\n    Next: claude\n";
+  const expected = "  + Installed mind-gym          ~/.agents/skills/mind-gym\n  - Claude not found            no skills linked into ~/.claude/skills\n\nSummary  1 ok | 0 fixed | 0 warn | 0 failed\n    Next: claude\n";
   assert.equal(run(INSTALL, ["mind-gym", "--yes", "--ascii"]).stdout, expected);
   assert.equal(run(INSTALL, ["mind-gym", "--yes"], { env: { SONDALAB_ASCII: "1" } }).stdout, expected);
   assert.equal(run(INSTALL, ["mind-gym", "--yes"], { env: { LANG: "C" } }).stdout, expected);
@@ -177,7 +266,7 @@ test("an unknown flag or skill exits 2 with Did you mean", () => {
 test("uninstall with an empty target prints the empty state", () => {
   const r = run(UNINSTALL, []);
   assert.equal(r.status, 0);
-  assert.equal(r.stdout, "No skills in ~/.claude/skills · install one with skillkit\n");
+  assert.equal(r.stdout, "No skills in ~/.agents/skills · install one with skillkit\n");
 });
 
 test("parseCli leaves ascii and color undefined unless a flag is given", () => {
@@ -210,12 +299,12 @@ test("the setup log keeps clack's method names and prints continuation lines", (
 
 test("uninstall --all removes only skills this catalog ships", () => {
   const home = run(INSTALL, ["mind-gym", "--yes"]).home;
-  const foreign = join(home, ".claude", "skills", "my-own");
+  const foreign = join(home, ".agents", "skills", "my-own");
   mkdirSync(foreign, { recursive: true });
   writeFileSync(join(foreign, "SKILL.md"), "---\nname: my-own\ndescription: x\n---\n");
   const r = run(UNINSTALL, ["--all", "--yes"], { home });
   assert.equal(r.status, 0, r.stderr);
-  assert.ok(!existsSync(join(home, ".claude", "skills", "mind-gym")));
+  assert.ok(!existsSync(join(home, ".agents", "skills", "mind-gym")));
   assert.ok(existsSync(join(foreign, "SKILL.md")));
   assert.match(r.stdout, /Removed mind-gym/);
   assert.doesNotMatch(r.stdout, /my-own/);
@@ -225,7 +314,7 @@ test("uninstall --all removes only skills this catalog ships", () => {
 function forkHome(folders) {
   const home = mkdtempSync(join(tmpdir(), "skillkit-home-"));
   for (const [folder, name] of folders) {
-    const dir = join(home, ".claude", "skills", folder);
+    const dir = join(home, ".agents", "skills", folder);
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, "SKILL.md"), `---\nname: ${name}\ndescription: fork\n---\n`);
   }
@@ -237,7 +326,7 @@ test("uninstall --all goes by folder name: a fork named mind-gym in its frontmat
   const r = run(UNINSTALL, ["--all", "--yes"], { home });
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /Removed nothing/);
-  assert.ok(existsSync(join(home, ".claude", "skills", "my-fork", "SKILL.md")));
+  assert.ok(existsSync(join(home, ".agents", "skills", "my-fork", "SKILL.md")));
   assert.equal(run(UNINSTALL, ["mind-gym", "--yes"], { home }).status, 2);
 });
 
@@ -246,10 +335,10 @@ test("uninstall refuses when two folders claim one name, listing both paths", ()
   for (const args of [["mind-gym", "--yes"], ["--all", "--yes"]]) {
     const r = run(UNINSTALL, args, { home });
     assert.equal(r.status, 1);
-    assert.match(r.stderr, /Could not pick mind-gym\n    more than one folder claims the name mind-gym: ~\/\.claude\/skills\/mind-gym,\s+~\/\.claude\/skills\/my-fork/);
+    assert.match(r.stderr, /Could not pick mind-gym\n    more than one folder claims the name mind-gym: ~\/\.agents\/skills\/mind-gym,\s+~\/\.agents\/skills\/my-fork/);
   }
-  assert.ok(existsSync(join(home, ".claude", "skills", "mind-gym")));
-  assert.ok(existsSync(join(home, ".claude", "skills", "my-fork")));
+  assert.ok(existsSync(join(home, ".agents", "skills", "mind-gym")));
+  assert.ok(existsSync(join(home, ".agents", "skills", "my-fork")));
 });
 
 test("a foreign folder named explicitly is removed without a teardown", () => {
@@ -257,17 +346,18 @@ test("a foreign folder named explicitly is removed without a teardown", () => {
   const r = run(UNINSTALL, ["my-own", "--yes"], { home });
   assert.equal(r.status, 0, r.stderr);
   assert.doesNotMatch(r.stdout, /Unwired/);
-  assert.ok(!existsSync(join(home, ".claude", "skills", "my-own")));
+  assert.ok(!existsSync(join(home, ".agents", "skills", "my-own")));
 });
 
 test("a failing teardown keeps the skill folder and exits 1", () => {
   const home = run(INSTALL, ["debug-decisions", "--no-setup"]).home;
+  mkdirSync(join(home, ".claude"), { recursive: true });
   writeFileSync(join(home, ".claude", "settings.json"), "{ not json");
   const r = run(UNINSTALL, ["debug-decisions", "--yes"], { home });
   assert.equal(r.status, 1);
   assert.match(r.stderr, /✗ Could not unwire debug-decisions\n/);
   assert.match(r.stdout, /Summary  0 ok · 0 fixed · 0 warn · 1 failed\n/);
-  assert.ok(existsSync(join(home, ".claude", "skills", "debug-decisions", "SKILL.md")));
+  assert.ok(existsSync(join(home, ".agents", "skills", "debug-decisions", "SKILL.md")));
 });
 
 /** A throwaway copy of the package whose catalog is `skills`: [folder, SKILL.md frontmatter name]. */
@@ -286,18 +376,19 @@ function fakeRepo(skills) {
 test("a hostile or mismatched frontmatter name installs into the folder name and nowhere else", () => {
   const repo = fakeRepo([["dotdot", ".."], ["dot", "."], ["slash", "a/b"], ["folder-x", "other-name"]]);
   const home = mkdtempSync(join(tmpdir(), "skillkit-home-"));
-  mkdirSync(join(home, ".claude", "skills", "keep-me"), { recursive: true });
+  mkdirSync(join(home, ".claude"), { recursive: true });
+  mkdirSync(join(home, ".agents", "skills", "keep-me"), { recursive: true });
   writeFileSync(join(home, ".claude", "precious.json"), "{}");
-  writeFileSync(join(home, ".claude", "skills", "keep-me", "SKILL.md"), "---\nname: keep-me\n---\n");
+  writeFileSync(join(home, ".agents", "skills", "keep-me", "SKILL.md"), "---\nname: keep-me\n---\n");
   const r = run(join(repo, "bin", "install.mjs"), ["--all", "--yes"], { home });
   assert.equal(r.status, 0, r.stderr);
-  assert.deepEqual(readdirSync(join(home, ".claude", "skills")).sort(), ["dot", "dotdot", "folder-x", "keep-me", "slash"]);
+  assert.deepEqual(readdirSync(join(home, ".agents", "skills")).sort(), ["dot", "dotdot", "folder-x", "keep-me", "slash"]);
   assert.ok(existsSync(join(home, ".claude", "precious.json")));
-  assert.match(r.stdout, /Installed folder-x\s+~\/\.claude\/skills\/folder-x\n/);
+  assert.match(r.stdout, /Installed folder-x\s+~\/\.agents\/skills\/folder-x\n/);
 
   const u = run(join(repo, "bin", "uninstall.mjs"), ["--all", "--yes"], { home });
   assert.equal(u.status, 0, u.stderr);
-  assert.deepEqual(readdirSync(join(home, ".claude", "skills")), ["keep-me"]);
+  assert.deepEqual(readdirSync(join(home, ".agents", "skills")), ["keep-me"]);
   assert.ok(existsSync(join(home, ".claude", "precious.json")));
 });
 
@@ -310,7 +401,9 @@ test("--setup off a TTY keeps a differing command file with a warn; --yes replac
   assert.equal(kept.status, 0, kept.stderr);
   assert.equal(readFileSync(cmd, "utf8"), "mine");
   assert.match(kept.stdout, /! kept ~\/\.claude\/commands\/spec-new\.md: differs; pass --yes to replace\n  ! Wired spec-versioning\s+1 warning\n/);
-  assert.match(kept.stdout, /Summary  1 ok · 0 fixed · 1 warn · 0 failed\n/);
+  // The Claude symlink is skipped too: stdin is not a terminal and --yes was not passed.
+  assert.match(kept.stdout, /↷ No Claude symlinks\s+skipped \(stdin is not a terminal\); pass --yes to create them\n/);
+  assert.match(kept.stdout, /Summary  1 ok · 0 fixed · 2 warn · 0 failed\n/);
 
   const replaced = run(INSTALL, ["spec-versioning", "--setup", "--yes"], { home });
   assert.equal(replaced.status, 0, replaced.stderr);

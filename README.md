@@ -1,8 +1,8 @@
 # skillkit
 
 A catalog of skills for your coding agent, with an interactive installer that lets you pick
-**only the skills you want** and copies them into your personal skills directory
-(`~/.claude/skills/`).
+**only the skills you want** and copies them into the shared skills directory
+(`~/.agents/skills/`), then symlinks each one into `~/.claude/skills/` so Claude Code sees it.
 
 ## Install
 
@@ -23,22 +23,30 @@ npm start
 
 The wizard prints a numbered list of the available skills; type the numbers you want
 (`1 3`, `1,3`) or `all`, then Enter. Each chosen skill is copied into
-`~/.claude/skills/<folder>/`, named after its folder in `skills/` (the `name` in `SKILL.md`
+`~/.agents/skills/<folder>/`, named after its folder in `skills/` (the `name` in `SKILL.md`
 must match it; a test checks). If a skill is already installed, it asks before replacing it
 (`[y/N]`); the old folder is removed first, so no stale file survives. A skill folder that is a
 symbolic link is refused, never written through.
+
+When `~/.claude` exists, the installer then asks (`[y/N]`) whether to symlink each skill into
+`~/.claude/skills/<folder>/` — Claude Code does not scan `~/.agents/`, so without the link it
+never sees the skill. A real folder sitting at a link path is the layout this tool replaces: it
+is removed and replaced by the link, after one confirmation. A link pointing somewhere else is
+reported and left untouched, never replaced. When `~/.claude` is absent, the step is skipped
+with a note.
 
 Some skills ship extra wiring via a `setup.mjs`: slash commands in `~/.claude/commands/`, hooks
 and Bash permissions in `~/.claude/settings.json` (backed up first, idempotently). After copying
 such a skill, the installer says what that setup adds and asks whether to run it (`[y/N]`). A
 command file of yours that differs from the skill's is replaced only with `--yes` or a yes at a
 second prompt, and is backed up first; otherwise it is kept and reported. Setup always runs
-from the catalog's copy, never from what was already in `~/.claude/skills/`.
+from the catalog's copy, never from what was already in `~/.agents/skills/`.
 
 Name the skills, or pass `--all`, to skip the list. Without a terminal on stdin (CI, a pipe)
 nothing is ever asked: the installer stops before writing anything and names the missing flag.
-`--yes` confirms replacing installed skills and differing command files; `--setup` or
-`--no-setup` decides the wiring.
+`--yes` confirms replacing installed skills, creating the Claude symlinks and replacing differing
+command files; without it on a non-interactive stdin the symlinks are skipped with a warning.
+`--setup` or `--no-setup` decides the wiring.
 
 ```bash
 npx github:sondalab-ai/skillkit debug-decisions mind-gym --setup
@@ -53,9 +61,10 @@ Run the uninstaller wizard:
 npm run uninstall
 ```
 
-It lists the skills currently installed in `~/.claude/skills/`, lets you pick by number, asks
-once to confirm (`[y/N]`), then runs each skill's `teardown.mjs` and deletes the skill directory. A teardown removes
-only what its setup wrote: a command file only while it is byte-identical to the skill's copy,
+It lists the skills currently installed in `~/.agents/skills/`, lets you pick by number, asks
+once to confirm (`[y/N]`), then runs each skill's `teardown.mjs`, deletes the skill directory and
+removes the `~/.claude/skills/` link it created. A teardown removes only what its setup wrote: a
+command file only while it is byte-identical to the skill's copy,
 and in `~/.claude/settings.json` (backed up first) only the exact hook and permission entries
 setup added. A changed or foreign file or entry is kept and reported. A skill whose teardown fails is kept, so you can retry it. Recorded user
 data — e.g. `debug-decisions` decision records under `~/.claude/debug-decisions/` — is **never**
@@ -74,7 +83,7 @@ Both commands accept, except where noted:
 | Flag | Effect |
 | --- | --- |
 | `--all` | Every catalog skill, no selection list; not with skill names |
-| `-y`, `--yes` | Confirm replacing skill folders and differing command files (install) or removing folders (uninstall) |
+| `-y`, `--yes` | Confirm replacing skill folders, creating the Claude symlinks and differing command files (install) or removing folders and links (uninstall) |
 | `--setup`, `--no-setup` | Install only: run or skip setup (hooks, commands, Bash permissions) without asking |
 | `--ascii` | ASCII glyphs only (also `SONDALAB_ASCII=1`, `TERM=dumb` or a non-UTF-8 locale) |
 | `--color`, `--no-color` | Force colour on or off; otherwise `NO_COLOR`, then `FORCE_COLOR`, then terminal detection |
@@ -102,11 +111,12 @@ or later.
 
 ## Manual install
 
-Each skill lives in `skills/<name>/`. To install one by hand, copy its directory into
-`~/.claude/skills/`:
+Each skill lives in `skills/<name>/`. To install one by hand, copy its directory into the
+shared skills directory and symlink it into `~/.claude/skills/` so Claude Code sees it:
 
 ```bash
-cp -R skills/<name> ~/.claude/skills/
+cp -R skills/<name> ~/.agents/skills/
+ln -s ~/.agents/skills/<name> ~/.claude/skills/<name>
 ```
 
 ## Contributing a skill

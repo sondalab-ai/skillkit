@@ -1,4 +1,4 @@
-import { join } from "node:path";
+import { join, basename } from "node:path";
 import { homedir } from "node:os";
 import {
   mkdirSync, copyFileSync, readFileSync, writeFileSync,
@@ -58,7 +58,9 @@ export default async function setup({ skillDir, claudeDir, log }) {
   }
   // 3. Register per-script Bash permissions in settings.json (idempotent).
   // Wildcard in command path is not supported by the permission matcher — list explicitly.
-  const binBase = skillDir.replace(homedir(), "~") + "/.bin";
+  // The skill's commands invoke its scripts under ~/.claude/skills/<name> (the
+  // symlink into ~/.agents/skills/<name>), so the permissions name that path.
+  const binBase = join(claudeDir, "skills", basename(skillDir)).replace(homedir(), "~") + "/.bin";
   const binPerms = [
     `Bash(${binBase}/slug.sh)`,
     `Bash(${binBase}/git-sha.sh)`,

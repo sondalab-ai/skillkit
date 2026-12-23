@@ -1,4 +1,4 @@
-import { join } from "node:path";
+import { join, basename } from "node:path";
 import { homedir } from "node:os";
 import {
   rmSync, existsSync, readdirSync, readFileSync, writeFileSync, copyFileSync, constants,
@@ -47,8 +47,9 @@ const ownHook = (skillDir) => ({
 });
 
 /** The Bash permissions setup.mjs adds, exactly. Keep in sync with setup.mjs. */
-const ownPermissions = (skillDir) => {
-  const binBase = skillDir.replace(homedir(), "~") + "/.bin";
+const ownPermissions = ({ skillDir, claudeDir }) => {
+  // Like setup.mjs: the permissions name the ~/.claude/skills path the commands invoke.
+  const binBase = join(claudeDir, "skills", basename(skillDir)).replace(homedir(), "~") + "/.bin";
   return [
     `Bash(${binBase}/slug.sh)`,
     `Bash(${binBase}/git-sha.sh)`,
@@ -72,7 +73,7 @@ const changedFields = (hook, own) =>
  * permission strings. A Stop group is dropped only when it held nothing but
  * our hook. Other entries are never touched. Returns what changed.
  */
-function pruneSettings(settings, skillDir, log) {
+function pruneSettings(settings, skillDir, claudeDir, log) {
   const own = ownHook(skillDir);
   const changed = new Set();
   const groups = settings.hooks?.Stop;
@@ -99,7 +100,7 @@ function pruneSettings(settings, skillDir, log) {
   }
   const allow = settings.permissions?.allow;
   if (Array.isArray(allow)) {
-    const perms = new Set(ownPermissions(skillDir));
+    const perms = new Set(ownPermissions({ skillDir, claudeDir }));
     const rest = allow.filter((p) => !perms.has(p));
     if (rest.length !== allow.length) {
       settings.permissions.allow = rest;
@@ -127,7 +128,7 @@ export default async function teardown({ skillDir, claudeDir, log }) {
 
   // 3. settings.json: only the entries setup added, backed up before writing.
   if (settings) {
-    const changed = pruneSettings(settings, skillDir, log);
+    const changed = pruneSettings(settings, skillDir, claudeDir, log);
     if (changed.length) {
       backup(settingsPath);
       writeFileSync(settingsPath, JSON.stringify(settings, null, 2) + "\n");
