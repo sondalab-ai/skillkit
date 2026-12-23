@@ -8,7 +8,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync, readdi
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createUi, headerEnv, parseCli, UsageError } from "../lib/cli.mjs";
+import { createUi, parseCli, UsageError } from "../lib/cli.mjs";
 import { header } from "@sondalab/ui-kit/term.js";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -277,13 +277,26 @@ test("parseCli leaves ascii and color undefined unless a flag is given", () => {
   assert.throws(() => parseCli(["--nope"], "skillkit"), UsageError);
 });
 
-test("the header honours --ascii and --no-color through headerEnv on a TTY", () => {
+test("the header honours explicit ascii and mode overrides on a TTY", () => {
   const env = { LANG: "en_US.UTF-8", COLUMNS: "100" };
   const full = header("skillkit", "1.0.0", "Desc.", { env, isTTY: true });
   assert.match(full, /▄█▄/);
   assert.match(full, ESC);
-  assert.equal(header("skillkit", "1.0.0", "Desc.", { env: headerEnv({ ascii: true }, env), isTTY: true }), "sonda\x1b[93m/\x1b[0mlab skillkit 1.0.0\n");
-  assert.doesNotMatch(header("skillkit", "1.0.0", "Desc.", { env: headerEnv({ color: false }, env), isTTY: true }), ESC);
+  assert.equal(header("skillkit", "1.0.0", "Desc.", { ascii: true, env, isTTY: true }), "sonda\x1b[93m/\x1b[0mlab skillkit 1.0.0\n");
+  assert.doesNotMatch(header("skillkit", "1.0.0", "Desc.", { mode: "none", env, isTTY: true }), ESC);
+});
+
+test("createUi's header passes the resolved ascii and colour to the kit, no env smuggling", () => {
+  const env = { LANG: "en_US.UTF-8", COLUMNS: "100" };
+  let out = "";
+  const stdout = { isTTY: true, write: (c) => { out += c; return true; } };
+  const ui = createUi({ ascii: true }, { command: "skillkit", stdout, stderr: stdout, env });
+  ui.header("Desc.");
+  assert.equal(out, `sonda\x1b[93m/\x1b[0mlab skillkit ${VERSION}\n`);
+  out = "";
+  const plain = createUi({ color: false }, { command: "skillkit", stdout, stderr: stdout, env });
+  plain.header("Desc.");
+  assert.doesNotMatch(out, ESC);
 });
 
 test("the setup log keeps clack's method names and prints continuation lines", () => {
